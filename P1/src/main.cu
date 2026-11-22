@@ -7,6 +7,7 @@
 #include "io.h"
 #include "kmeans_cpu.h"
 #include "kmeans_gpu1.h"
+#include "kmeans_gpu2.h"
 
 static void printUsage(const char* programName)
 {
@@ -82,11 +83,6 @@ int main(int argc, char** argv)
     printf("Plik wejsciowy: %s\n", options.inputPath);
     printf("Plik wynikowy:  %s\n", options.outputPath);
 
-    if (options.method == METHOD_GPU2) {
-        printf("Metoda %s jeszcze nie jest obslugiwana.\n", methodName(options.method));
-        return 1;
-    }
-
     Timer timer;
 
     printf("\n[1/3] Wczytywanie danych (format %s)\n", formatName(options.format));
@@ -120,11 +116,17 @@ int main(int argc, char** argv)
     printf("\n[2/3] Obliczenia (%s)\n", methodName(options.method));
     timer.start();
 
-    int iterations = 0;
+        int iterations = 0;
     if (options.method == METHOD_CPU) {
         iterations = kmeansCpu(&data, centroids, labels);
     } else {
-        if (!kmeansGpu1(&data, centroids, labels, &iterations)) {
+        int ok;
+        if (options.method == METHOD_GPU1) {
+            ok = kmeansGpu1(&data, centroids, labels, &iterations);
+        } else {
+            ok = kmeansGpu2(&data, centroids, labels, &iterations);
+        }
+        if (!ok) {
             free(centroids);
             free(labels);
             freeDataset(&data);
