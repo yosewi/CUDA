@@ -19,79 +19,87 @@ static int cudaCheck(cudaError_t err, const char* what)
 }
 
 // ---------------------------------------------------------------------------
-// Kernel 1: przypisanie punktow do najblizszego centroidu.
+// Kernel 1: przypisanie punktow i sumowanie ich w klastrach.
 // Jeden watek = jeden punkt (watek i liczy punkt i).
-// Centroidy sa najpierw kopiowane do pamieci wspoldzielonej bloku,
-// bo kazdy watek czyta je k * d razy.
+//
+// Pamiec wspoldzielona bloku (rozmiar podany przy uruchomieniu):
+//   sCentroids  k * d double  - kopia centroidow (czytana k * d razy przez kazdy watek)
+//   sSums       k * d double  - sumy wspolrzednych punktow TEGO bloku, uklad [j * k + c]
+//   sCounts     k     int     - ile punktow TEGO bloku trafilo do kazdego klastra
+//
+// Watki dodaja swoje punkty do sum bloku (atomicAdd w pamieci wspoldzielonej),
+// a na koniec blok dodaje swoje sumy do globalnych (atomicAdd w pamieci globalnej,
+// jeden na kazda liczbe, a nie jeden na kazdy punkt).
 // ---------------------------------------------------------------------------
-__global__ void assignKernel(const double* points, const double* centroids,
-                             int* labels, int* changed, int N, int d, int k)
+__global__ void assignAccumulateKernel(const double* points, const double* centroids,
+                                       int* labels, double* sums, int* counts,
+                                       int* changed, int N, int d, int k)
 {
-    // Pamiec wspoldzielona o rozmiarze podanym przy uruchomieniu kernela
-    // (trzeci parametr w <<<...>>>): tu k * d liczb double.
-    extern __shared__ double sCentroids[];
+    // Jeden obszar pamieci wspoldzielonej dzielimy na trzy tablice.
+    // Najpierw double, potem int, zeby kazda tablica byla dobrze wyrownana.
+    extern __shared__ double shared[];
+    double* sCentroids = shared;
+    double* sSums      = shared + k * d;
+    int*    sCounts    = (int*)(shared + 2 * k * d);
 
-    // 1. Caly blok wspolnie kopiuje centroidy z pamieci globalnej.
-    //    Liczb jest k * d (do 400), a watkow 256, wiec kazdy watek
-    //    kopiuje co blockDim.x-ta liczbe, az skopiuja wszystkie.
+    // 1. Blok kopiuje centroidy i zeruje swoje sumy i licznosci.
     for (int t = threadIdx.x; t < k * d; t += blockDim.x) {
         sCentroids[t] = centroids[t];
+        sSums[t]      = 0.0;
     }
-
-    // 2. Czekamy, az kopia bedzie kompletna. __syncthreads musza wywolac
-    //    wszystkie watki bloku, dlatego sprawdzenie i >= N jest dopiero ponizej.
+    for (int t = threadIdx.x; t < k; t += blockDim.x) {
+        sCounts[t] = 0;
+    }
     __syncthreads();
 
+    // 2. Kazdy watek z punktem: przypisanie i dodanie punktu do sum bloku.
+    //    Nie robimy "return" dla i >= N, bo ponizej jest jeszcze jedno
+    //    __syncthreads, do ktorego musza dojsc wszystkie watki bloku.
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= N) {
-        return;
-    }
+    if (i < N) {
+        int    best     = 0;
+        double bestDist = DBL_MAX;
 
-    // 3. Szukanie najblizszego centroidu, jak wczesniej, ale centroidy
-    //    czytamy z szybkiej pamieci wspoldzielonej.
-    int    best     = 0;
-    double bestDist = DBL_MAX;
+        for (int c = 0; c < k; c++) {
+            double dist = 0.0;
+            for (int j = 0; j < d; j++) {
+                double diff = points[(size_t)j * N + i] - sCentroids[j * k + c];
+                dist += diff * diff;
+            }
+            if (dist < bestDist) {
+                bestDist = dist;
+                best     = c;
+            }
+        }
 
-    for (int c = 0; c < k; c++) {
-        double dist = 0.0;
+        if (labels[i] != best) {
+            labels[i] = best;
+            atomicAdd(changed, 1);
+        }
+
+        // Wiele watkow bloku dodaje naraz do sum tego samego klastra,
+        // wiec atomicAdd - ale w szybkiej pamieci wspoldzielonej.
+        atomicAdd(&sCounts[best], 1);
         for (int j = 0; j < d; j++) {
-            double diff = points[(size_t)j * N + i] - sCentroids[j * k + c];
-            dist += diff * diff;
-        }
-        if (dist < bestDist) {
-            bestDist = dist;
-            best     = c;
+            atomicAdd(&sSums[j * k + best], points[(size_t)j * N + i]);
         }
     }
 
-    if (labels[i] != best) {
-        labels[i] = best;
-        atomicAdd(changed, 1);
+    // 3. Czekamy, az wszystkie watki bloku dodadza swoje punkty.
+    __syncthreads();
+
+    // 4. Blok dodaje swoje sumy i licznosci do globalnych.
+    //    Robia to wszystkie bloki naraz, wiec znowu atomicAdd.
+    for (int t = threadIdx.x; t < k * d; t += blockDim.x) {
+        atomicAdd(&sums[t], sSums[t]);
+    }
+    for (int t = threadIdx.x; t < k; t += blockDim.x) {
+        atomicAdd(&counts[t], sCounts[t]);
     }
 }
 
 // ---------------------------------------------------------------------------
-// Kernel 2: sumowanie punktow w klastrach.
-// Jeden watek = jeden punkt: dodaje swoje wspolrzedne do sumy swojego klastra.
-// Wiele watkow dodaje do tych samych komorek, wiec atomicAdd.
-// ---------------------------------------------------------------------------
-__global__ void accumulateKernel(const double* points, const int* labels,
-                                 double* sums, int* counts, int N, int d, int k)
-{
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= N) {
-        return;
-    }
-
-    int c = labels[i];
-    atomicAdd(&counts[c], 1);
-    for (int j = 0; j < d; j++) {
-        atomicAdd(&sums[j * k + c], points[(size_t)j * N + i]);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Kernel 3: nowe centroidy = suma / licznosc.
+// Kernel 2: nowe centroidy = suma / licznosc.
 // Jeden watek = jedna liczba centroidu (k * d watkow, najwyzej 400).
 // Watek t liczy centroids[t], gdzie t = j * k + c, wiec klaster to c = t % k.
 // ---------------------------------------------------------------------------
@@ -121,6 +129,9 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
 
     const int blocks = (N + BLOCK_SIZE - 1) / BLOCK_SIZE;
 
+    // Pamiec wspoldzielona kernela 1: centroidy i sumy (2 * k * d double) + licznosci (k int).
+    const size_t sharedBytes = 2 * centroidsBytes + k * sizeof(int);
+
     double* d_points    = NULL;     // przedrostek d_ = pamiec na GPU (device)
     double* d_centroids = NULL;
     int*    d_labels    = NULL;
@@ -131,14 +142,12 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
     // Eventy CUDA: "znaczniki czasu" wstawiane miedzy kernele na karcie.
     cudaEvent_t evStart    = NULL;
     cudaEvent_t evAssigned = NULL;
-    cudaEvent_t evSummed   = NULL;
     cudaEvent_t evDone     = NULL;
 
     // Laczny czas kazdego kernela ze wszystkich iteracji (ms).
     float totalAssignMs   = 0.0f;
-    float totalSumMs      = 0.0f;
     float totalFinalizeMs = 0.0f;
-    float assignMs = 0.0f, sumMs = 0.0f, finalizeMs = 0.0f;
+    float assignMs = 0.0f, finalizeMs = 0.0f;
 
     int    ok        = 0;
     int    iteration = 0;
@@ -156,7 +165,6 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
 
     if (!cudaCheck(cudaEventCreate(&evStart), "cudaEventCreate")) goto cleanup;
     if (!cudaCheck(cudaEventCreate(&evAssigned), "cudaEventCreate")) goto cleanup;
-    if (!cudaCheck(cudaEventCreate(&evSummed), "cudaEventCreate")) goto cleanup;
     if (!cudaCheck(cudaEventCreate(&evDone), "cudaEventCreate")) goto cleanup;
 
     printf("Kopiowanie danych CPU -> GPU\n");
@@ -187,12 +195,10 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
         // moment, w ktorym do niego doszla.
         if (!cudaCheck(cudaEventRecord(evStart), "cudaEventRecord")) goto cleanup;
 
-        assignKernel<<<blocks, BLOCK_SIZE, centroidsBytes>>>(d_points, d_centroids, d_labels, d_changed, N, d, k);        if (!cudaCheck(cudaGetLastError(), "uruchomienie assignKernel")) goto cleanup;
+        assignAccumulateKernel<<<blocks, BLOCK_SIZE, sharedBytes>>>(d_points, d_centroids, d_labels,
+                                                                     d_sums, d_counts, d_changed, N, d, k);
+        if (!cudaCheck(cudaGetLastError(), "uruchomienie assignAccumulateKernel")) goto cleanup;
         if (!cudaCheck(cudaEventRecord(evAssigned), "cudaEventRecord")) goto cleanup;
-
-        accumulateKernel<<<blocks, BLOCK_SIZE>>>(d_points, d_labels, d_sums, d_counts, N, d, k);
-        if (!cudaCheck(cudaGetLastError(), "uruchomienie accumulateKernel")) goto cleanup;
-        if (!cudaCheck(cudaEventRecord(evSummed), "cudaEventRecord")) goto cleanup;
 
         finalizeKernel<<<1, k * d>>>(d_sums, d_counts, d_centroids, d, k);
         if (!cudaCheck(cudaGetLastError(), "uruchomienie finalizeKernel")) goto cleanup;
@@ -204,15 +210,13 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
         // a potem odczytujemy czasy miedzy znacznikami (w ms).
         if (!cudaCheck(cudaEventSynchronize(evDone), "cudaEventSynchronize")) goto cleanup;
         if (!cudaCheck(cudaEventElapsedTime(&assignMs, evStart, evAssigned), "cudaEventElapsedTime")) goto cleanup;
-        if (!cudaCheck(cudaEventElapsedTime(&sumMs, evAssigned, evSummed), "cudaEventElapsedTime")) goto cleanup;
-        if (!cudaCheck(cudaEventElapsedTime(&finalizeMs, evSummed, evDone), "cudaEventElapsedTime")) goto cleanup;
+        if (!cudaCheck(cudaEventElapsedTime(&finalizeMs, evAssigned, evDone), "cudaEventElapsedTime")) goto cleanup;
 
         totalAssignMs   += assignMs;
-        totalSumMs      += sumMs;
         totalFinalizeMs += finalizeMs;
 
         printf("Iteracja %3d: zmienilo klaster %d punktow (kernele: %.2f ms)\n",
-               iteration, changed, assignMs + sumMs + finalizeMs);
+               iteration, changed, assignMs + finalizeMs);
 
         if (changed == 0) {
             break;
@@ -220,9 +224,8 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
     }
 
     printf("Czas kerneli (suma ze wszystkich iteracji):\n");
-    printf("    przypisanie (assignKernel):       %10.1f ms\n", totalAssignMs);
-    printf("    sumowanie (accumulateKernel):     %10.1f ms\n", totalSumMs);
-    printf("    nowe centroidy (finalizeKernel):  %10.1f ms\n", totalFinalizeMs);
+    printf("    przypisanie + sumowanie (assignAccumulateKernel): %10.1f ms\n", totalAssignMs);
+    printf("    nowe centroidy (finalizeKernel):                  %10.1f ms\n", totalFinalizeMs);
 
     printf("Kopiowanie wynikow GPU -> CPU\n");
     timer.start();
@@ -237,7 +240,6 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
 cleanup:
     if (evStart)    cudaEventDestroy(evStart);
     if (evAssigned) cudaEventDestroy(evAssigned);
-    if (evSummed)   cudaEventDestroy(evSummed);
     if (evDone)     cudaEventDestroy(evDone);
 
     cudaFree(d_points);

@@ -2,3 +2,4 @@ KMeans
 KMeans.exe
 *.o
 data/test*
+gen_data
