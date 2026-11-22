@@ -110,12 +110,36 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
     int*    d_counts    = NULL;     // k licznosci klastrow
     int*    d_changed   = NULL;     // licznik punktow, ktore zmienily klaster
 
+    // Eventy CUDA: "znaczniki czasu" wstawiane miedzy kernele na karcie.
+    cudaEvent_t evStart    = NULL;
+    cudaEvent_t evAssigned = NULL;
+    cudaEvent_t evSummed   = NULL;
+    cudaEvent_t evDone     = NULL;
+
+    // Laczny czas kazdego kernela ze wszystkich iteracji (ms).
+    float totalAssignMs   = 0.0f;
+    float totalSumMs      = 0.0f;
+    float totalFinalizeMs = 0.0f;
+    float assignMs = 0.0f, sumMs = 0.0f, finalizeMs = 0.0f;
+
     int    ok        = 0;
     int    iteration = 0;
     int    changed   = 0;
     Timer  timer;
 
     initCentroids(data, centroids);
+
+    // Pierwsze wywolanie CUDA uruchamia karte (tworzy kontekst), co trwa kilkaset ms.
+    // Robimy to osobno, zeby ten czas nie zawyzal pomiaru kopiowania.
+    printf("Inicjalizacja CUDA\n");
+    timer.start();
+    if (!cudaCheck(cudaFree(0), "inicjalizacja CUDA")) goto cleanup;
+    printf("Czas inicjalizacji CUDA: %.1f ms\n", timer.stopMs());
+
+    if (!cudaCheck(cudaEventCreate(&evStart), "cudaEventCreate")) goto cleanup;
+    if (!cudaCheck(cudaEventCreate(&evAssigned), "cudaEventCreate")) goto cleanup;
+    if (!cudaCheck(cudaEventCreate(&evSummed), "cudaEventCreate")) goto cleanup;
+    if (!cudaCheck(cudaEventCreate(&evDone), "cudaEventCreate")) goto cleanup;
 
     printf("Kopiowanie danych CPU -> GPU\n");
     timer.start();
@@ -141,23 +165,47 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
         if (!cudaCheck(cudaMemset(d_sums, 0, centroidsBytes), "cudaMemset d_sums")) goto cleanup;
         if (!cudaCheck(cudaMemset(d_counts, 0, k * sizeof(int)), "cudaMemset d_counts")) goto cleanup;
 
+        // Znacznik przed kazdym kernelem i po ostatnim: karta zapisuje w nim
+        // moment, w ktorym do niego doszla.
+        if (!cudaCheck(cudaEventRecord(evStart), "cudaEventRecord")) goto cleanup;
+
         assignKernel<<<blocks, BLOCK_SIZE>>>(d_points, d_centroids, d_labels, d_changed, N, d, k);
         if (!cudaCheck(cudaGetLastError(), "uruchomienie assignKernel")) goto cleanup;
+        if (!cudaCheck(cudaEventRecord(evAssigned), "cudaEventRecord")) goto cleanup;
 
         accumulateKernel<<<blocks, BLOCK_SIZE>>>(d_points, d_labels, d_sums, d_counts, N, d, k);
         if (!cudaCheck(cudaGetLastError(), "uruchomienie accumulateKernel")) goto cleanup;
+        if (!cudaCheck(cudaEventRecord(evSummed), "cudaEventRecord")) goto cleanup;
 
         finalizeKernel<<<1, k * d>>>(d_sums, d_counts, d_centroids, d, k);
         if (!cudaCheck(cudaGetLastError(), "uruchomienie finalizeKernel")) goto cleanup;
+        if (!cudaCheck(cudaEventRecord(evDone), "cudaEventRecord")) goto cleanup;
 
         if (!cudaCheck(cudaMemcpy(&changed, d_changed, sizeof(int), cudaMemcpyDeviceToHost), "cudaMemcpy changed")) goto cleanup;
 
-        printf("Iteracja %3d: zmienilo klaster %d punktow\n", iteration, changed);
+        // Kernele dzialaja asynchronicznie, wiec czekamy na ostatni znacznik,
+        // a potem odczytujemy czasy miedzy znacznikami (w ms).
+        if (!cudaCheck(cudaEventSynchronize(evDone), "cudaEventSynchronize")) goto cleanup;
+        if (!cudaCheck(cudaEventElapsedTime(&assignMs, evStart, evAssigned), "cudaEventElapsedTime")) goto cleanup;
+        if (!cudaCheck(cudaEventElapsedTime(&sumMs, evAssigned, evSummed), "cudaEventElapsedTime")) goto cleanup;
+        if (!cudaCheck(cudaEventElapsedTime(&finalizeMs, evSummed, evDone), "cudaEventElapsedTime")) goto cleanup;
+
+        totalAssignMs   += assignMs;
+        totalSumMs      += sumMs;
+        totalFinalizeMs += finalizeMs;
+
+        printf("Iteracja %3d: zmienilo klaster %d punktow (kernele: %.2f ms)\n",
+               iteration, changed, assignMs + sumMs + finalizeMs);
 
         if (changed == 0) {
             break;
         }
     }
+
+    printf("Czas kerneli (suma ze wszystkich iteracji):\n");
+    printf("    przypisanie (assignKernel):       %10.1f ms\n", totalAssignMs);
+    printf("    sumowanie (accumulateKernel):     %10.1f ms\n", totalSumMs);
+    printf("    nowe centroidy (finalizeKernel):  %10.1f ms\n", totalFinalizeMs);
 
     printf("Kopiowanie wynikow GPU -> CPU\n");
     timer.start();
@@ -170,6 +218,11 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
     ok = 1;
 
 cleanup:
+    if (evStart)    cudaEventDestroy(evStart);
+    if (evAssigned) cudaEventDestroy(evAssigned);
+    if (evSummed)   cudaEventDestroy(evSummed);
+    if (evDone)     cudaEventDestroy(evDone);
+
     cudaFree(d_points);
     cudaFree(d_centroids);
     cudaFree(d_labels);
