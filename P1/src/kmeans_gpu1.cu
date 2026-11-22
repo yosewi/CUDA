@@ -26,29 +26,34 @@ static int cudaCheck(cudaError_t err, const char* what)
 //   sCentroids  k * d double  - kopia centroidow (czytana k * d razy przez kazdy watek)
 //   sSums       k * d double  - sumy wspolrzednych punktow TEGO bloku, uklad [j * k + c]
 //   sCounts     k     int     - ile punktow TEGO bloku trafilo do kazdego klastra
+//   sChanged    1     int     - ile punktow TEGO bloku zmienilo klaster
 //
 // Watki dodaja swoje punkty do sum bloku (atomicAdd w pamieci wspoldzielonej),
-// a na koniec blok dodaje swoje sumy do globalnych (atomicAdd w pamieci globalnej,
-// jeden na kazda liczbe, a nie jeden na kazdy punkt).
+// a na koniec blok dodaje swoje sumy i licznik zmian do globalnych (atomicAdd
+// w pamieci globalnej, jeden na kazda liczbe, a nie jeden na kazdy punkt).
 // ---------------------------------------------------------------------------
 __global__ void assignAccumulateKernel(const double* points, const double* centroids,
                                        int* labels, double* sums, int* counts,
                                        int* changed, int N, int d, int k)
 {
-    // Jeden obszar pamieci wspoldzielonej dzielimy na trzy tablice.
+    // Jeden obszar pamieci wspoldzielonej dzielimy na cztery tablice.
     // Najpierw double, potem int, zeby kazda tablica byla dobrze wyrownana.
     extern __shared__ double shared[];
     double* sCentroids = shared;
     double* sSums      = shared + k * d;
     int*    sCounts    = (int*)(shared + 2 * k * d);
+    int*    sChanged   = sCounts + k;
 
-    // 1. Blok kopiuje centroidy i zeruje swoje sumy i licznosci.
+    // 1. Blok kopiuje centroidy i zeruje swoje sumy, licznosci i licznik zmian.
     for (int t = threadIdx.x; t < k * d; t += blockDim.x) {
         sCentroids[t] = centroids[t];
         sSums[t]      = 0.0;
     }
     for (int t = threadIdx.x; t < k; t += blockDim.x) {
         sCounts[t] = 0;
+    }
+    if (threadIdx.x == 0) {
+        *sChanged = 0;
     }
     __syncthreads();
 
@@ -72,9 +77,11 @@ __global__ void assignAccumulateKernel(const double* points, const double* centr
             }
         }
 
+        // Zmiane liczymy w liczniku bloku (pamiec wspoldzielona),
+        // a nie od razu w globalnym.
         if (labels[i] != best) {
             labels[i] = best;
-            atomicAdd(changed, 1);
+            atomicAdd(sChanged, 1);
         }
 
         // Wiele watkow bloku dodaje naraz do sum tego samego klastra,
@@ -88,13 +95,16 @@ __global__ void assignAccumulateKernel(const double* points, const double* centr
     // 3. Czekamy, az wszystkie watki bloku dodadza swoje punkty.
     __syncthreads();
 
-    // 4. Blok dodaje swoje sumy i licznosci do globalnych.
+    // 4. Blok dodaje swoje sumy, licznosci i licznik zmian do globalnych.
     //    Robia to wszystkie bloki naraz, wiec znowu atomicAdd.
     for (int t = threadIdx.x; t < k * d; t += blockDim.x) {
         atomicAdd(&sums[t], sSums[t]);
     }
     for (int t = threadIdx.x; t < k; t += blockDim.x) {
         atomicAdd(&counts[t], sCounts[t]);
+    }
+    if (threadIdx.x == 0 && *sChanged > 0) {
+        atomicAdd(changed, *sChanged);   // jeden atomik na blok zamiast na kazdy zmieniony punkt
     }
 }
 
@@ -129,8 +139,9 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
 
     const int blocks = (N + BLOCK_SIZE - 1) / BLOCK_SIZE;
 
-    // Pamiec wspoldzielona kernela 1: centroidy i sumy (2 * k * d double) + licznosci (k int).
-    const size_t sharedBytes = 2 * centroidsBytes + k * sizeof(int);
+    // Pamiec wspoldzielona kernela 1: centroidy i sumy (2 * k * d double)
+    // + licznosci (k int) + licznik zmian bloku (1 int).
+    const size_t sharedBytes = 2 * centroidsBytes + (k + 1) * sizeof(int);
 
     double* d_points    = NULL;     // przedrostek d_ = pamiec na GPU (device)
     double* d_centroids = NULL;
