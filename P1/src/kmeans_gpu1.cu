@@ -21,23 +21,41 @@ static int cudaCheck(cudaError_t err, const char* what)
 // ---------------------------------------------------------------------------
 // Kernel 1: przypisanie punktow do najblizszego centroidu.
 // Jeden watek = jeden punkt (watek i liczy punkt i).
-// Robi dokladnie to samo co petla w assignPoints na CPU.
+// Centroidy sa najpierw kopiowane do pamieci wspoldzielonej bloku,
+// bo kazdy watek czyta je k * d razy.
 // ---------------------------------------------------------------------------
 __global__ void assignKernel(const double* points, const double* centroids,
                              int* labels, int* changed, int N, int d, int k)
 {
+    // Pamiec wspoldzielona o rozmiarze podanym przy uruchomieniu kernela
+    // (trzeci parametr w <<<...>>>): tu k * d liczb double.
+    extern __shared__ double sCentroids[];
+
+    // 1. Caly blok wspolnie kopiuje centroidy z pamieci globalnej.
+    //    Liczb jest k * d (do 400), a watkow 256, wiec kazdy watek
+    //    kopiuje co blockDim.x-ta liczbe, az skopiuja wszystkie.
+    for (int t = threadIdx.x; t < k * d; t += blockDim.x) {
+        sCentroids[t] = centroids[t];
+    }
+
+    // 2. Czekamy, az kopia bedzie kompletna. __syncthreads musza wywolac
+    //    wszystkie watki bloku, dlatego sprawdzenie i >= N jest dopiero ponizej.
+    __syncthreads();
+
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= N) {
         return;
     }
 
+    // 3. Szukanie najblizszego centroidu, jak wczesniej, ale centroidy
+    //    czytamy z szybkiej pamieci wspoldzielonej.
     int    best     = 0;
     double bestDist = DBL_MAX;
 
     for (int c = 0; c < k; c++) {
         double dist = 0.0;
         for (int j = 0; j < d; j++) {
-            double diff = points[(size_t)j * N + i] - centroids[j * k + c];
+            double diff = points[(size_t)j * N + i] - sCentroids[j * k + c];
             dist += diff * diff;
         }
         if (dist < bestDist) {
@@ -169,8 +187,7 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
         // moment, w ktorym do niego doszla.
         if (!cudaCheck(cudaEventRecord(evStart), "cudaEventRecord")) goto cleanup;
 
-        assignKernel<<<blocks, BLOCK_SIZE>>>(d_points, d_centroids, d_labels, d_changed, N, d, k);
-        if (!cudaCheck(cudaGetLastError(), "uruchomienie assignKernel")) goto cleanup;
+        assignKernel<<<blocks, BLOCK_SIZE, centroidsBytes>>>(d_points, d_centroids, d_labels, d_changed, N, d, k);        if (!cudaCheck(cudaGetLastError(), "uruchomienie assignKernel")) goto cleanup;
         if (!cudaCheck(cudaEventRecord(evAssigned), "cudaEventRecord")) goto cleanup;
 
         accumulateKernel<<<blocks, BLOCK_SIZE>>>(d_points, d_labels, d_sums, d_counts, N, d, k);
