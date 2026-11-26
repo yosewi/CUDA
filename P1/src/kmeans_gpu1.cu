@@ -9,6 +9,27 @@
 
 #define BLOCK_SIZE 256
 
+#define FULL_MASK 0xffffffffu
+
+// suma x w grupie watkow warpu z tym samym klastrem, wynik u lidera (najnizszy watek grupy)
+__device__ double sumPeers(unsigned peers, double x)
+{
+    int lane = threadIdx.x & 31;
+    int relPos = __popc(peers & ((1u << lane) - 1));
+    unsigned rest = peers & (0xfffffffeu << lane);
+
+    while (__any_sync(FULL_MASK, rest)) {
+        int next = __ffs(rest);
+        double t = __shfl_sync(FULL_MASK, x, next - 1);
+        if (next) {
+            x += t;
+        }
+        rest &= __ballot_sync(FULL_MASK, !(relPos & 1));
+        relPos >>= 1;
+    }
+    return x;
+}
+
 static int cudaCheck(cudaError_t err, const char* what)
 {
     if (err != cudaSuccess) {
@@ -44,8 +65,9 @@ __global__ void assignAccumulateKernel(const double* points, const double* centr
 
     // Kazdy watek z punktem: przypisanie i dodanie punktu do sum bloku.
     int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int best = -1;
     if (i < N) {
-        int best = 0;
+        best = 0;
         double bestDist = DBL_MAX;
 
         for (int c = 0; c < k; c++) {
@@ -61,13 +83,24 @@ __global__ void assignAccumulateKernel(const double* points, const double* centr
         }
 
         if (labels[i] != best) {
-            labels[i] = best;
-            atomicAdd(sChanged, 1);
+        labels[i] = best;
+        atomicAdd(sChanged, 1);
         }
+    }
 
-        atomicAdd(&sCounts[best], 1);
-        for (int j = 0; j < d; j++) {
-            atomicAdd(&sSums[j * k + best], points[(size_t)j * N + i]);
+    // agregacja w warpie: jeden atomik na grupe watkow z tym samym klastrem
+    unsigned peers = __match_any_sync(FULL_MASK, best);
+    int lane = threadIdx.x & 31;
+    bool leader = (lane == __ffs(peers) - 1);
+
+    if (leader && best >= 0) {
+        atomicAdd(&sCounts[best], __popc(peers));
+    }
+    for (int j = 0; j < d; j++) {
+        double x = (i < N) ? points[(size_t)j * N + i] : 0.0;
+        double sum = sumPeers(peers, x);
+        if (leader && best >= 0) {
+            atomicAdd(&sSums[j * k + best], sum);
         }
     }
 
