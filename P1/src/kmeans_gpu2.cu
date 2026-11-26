@@ -12,13 +12,34 @@
 #include <thrust/reduce.h>
 #include <thrust/iterator/constant_iterator.h>
 #include <thrust/iterator/permutation_iterator.h>
-#include <thrust/iterator/discard_iterator.h>
+#include <thrust/iterator/zip_iterator.h>
+#include <thrust/tuple.h>
+#include <thrust/functional.h>
 
 #include "kmeans_gpu2.h"
 #include "kmeans_cpu.h"
 #include "timer.h"
 
 #define BLOCK_SIZE 256
+
+// Ile wspolrzednych sumuje jeden reduce_by_key (rozmiar grupy w krotce).
+#define GROUP 4
+
+// Wartosc redukowana w jednym przebiegu: licznosc i sumy GROUP wspolrzednych.
+typedef thrust::tuple<int, double, double, double, double> Acc;
+
+// Dodawanie dwoch krotek element po elemencie.
+struct AddAcc
+{
+    __host__ __device__ Acc operator()(const Acc& a, const Acc& b) const
+    {
+        return Acc(thrust::get<0>(a) + thrust::get<0>(b),
+                   thrust::get<1>(a) + thrust::get<1>(b),
+                   thrust::get<2>(a) + thrust::get<2>(b),
+                   thrust::get<3>(a) + thrust::get<3>(b),
+                   thrust::get<4>(a) + thrust::get<4>(b));
+    }
+};
 
 static int cudaCheck(cudaError_t err, const char* what)
 {
@@ -113,7 +134,11 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
     thrust::device_vector<int> idx;  // N: numery punktow, sortowane razem z keys
     thrust::device_vector<int> clusterIds; // k: numery niepustych klastrow
     thrust::device_vector<int> clusterCounts; // k: ich licznosci
-    thrust::device_vector<double> clusterSums; // k * d: ich sumy, uklad [j * k + p]
+    thrust::device_vector<double> clusterSums; // k * dPad: ich sumy, uklad [j * k + p]
+
+    // Wspolrzedne sumujemy grupami po GROUP, wiec d zaokraglamy w gore do wielokrotnosci GROUP.
+    const int groups = (d + GROUP - 1) / GROUP;
+    const int dPad = groups * GROUP;
 
     cudaEvent_t evStart = NULL;
     cudaEvent_t evAssigned = NULL;
@@ -156,7 +181,7 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
         idx.resize(N);
         clusterIds.resize(k);
         clusterCounts.resize(k);
-        clusterSums.resize((size_t)k * d);
+        clusterSums.resize((size_t)k * dPad);
 
         printf("Czas kopiowania CPU -> GPU: %.1f ms\n", timer.stopMs());
 
@@ -181,21 +206,35 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
             thrust::sequence(idx.begin(), idx.end()); // wpisuje do idx liczby 0, 1, 2, …, N−1
             thrust::sort_by_key(keys.begin(), keys.end(), idx.begin());
 
-            // Licznosci: suma jedynek dla kazdej grupy rownych kluczy
-            // reduce_by_key zwraca koniec zapisanych kluczy; m = liczba niepustych klastrow.
-            auto ends = thrust::reduce_by_key(keys.begin(), keys.end(),
-                                              thrust::make_constant_iterator(1),
-                                              clusterIds.begin(), clusterCounts.begin());
-            int m = (int)(ends.first - clusterIds.begin());
+            // Licznosci i sumy wspolrzednych naraz (fusion): jeden reduce_by_key na grupe
+            // GROUP wspolrzednych zamiast osobnego przebiegu na licznosci i na kazda wspolrzedna.
+            // Wartosci to krotki (1, x_j0, x_j0+1, x_j0+2, x_j0+3) skladane zip_iteratorem,
+            // a permutation_iterator czyta points[j * N + idx[p]], czyli wspolrzedna j
+            // punktu stojacego na pozycji p po sortowaniu.
+            // Wiersze ponad d (dopelnienie grupy) czytaja wiersz d-1, a ich sumy trafiaja
+            // do nieuzywanych wierszy clusterSums. Licznosci kazda grupa liczy tak samo.
+            int m = 0;
+            for (int g = 0; g < groups; g++) {
+                const int j0 = g * GROUP;
+                auto row = [&](int s) {
+                    int j = j0 + s;
+                    if (j >= d) j = d - 1;
+                    return thrust::make_permutation_iterator(points + (size_t)j * N, idx.begin());
+                };
 
-            // Sumy: osobno dla kazdej wspolrzednej j
-            // permutation_iterator czyta points[j * N + idx[p]], czyli wspolrzedna j
-            // punktu stojacego na pozycji p po sortowaniu
-            for (int j = 0; j < d; j++) {
-                auto coords = thrust::make_permutation_iterator(points + (size_t)j * N, idx.begin());
-                thrust::reduce_by_key(keys.begin(), keys.end(), coords,
-                                      thrust::make_discard_iterator(),
-                                      clusterSums.begin() + (size_t)j * k);
+                auto values = thrust::make_zip_iterator(thrust::make_tuple(
+                    thrust::make_constant_iterator(1), row(0), row(1), row(2), row(3)));
+                auto sums = thrust::make_zip_iterator(thrust::make_tuple(
+                    clusterCounts.begin(),
+                    clusterSums.begin() + (size_t)(j0 + 0) * k,
+                    clusterSums.begin() + (size_t)(j0 + 1) * k,
+                    clusterSums.begin() + (size_t)(j0 + 2) * k,
+                    clusterSums.begin() + (size_t)(j0 + 3) * k));
+
+                auto ends = thrust::reduce_by_key(keys.begin(), keys.end(), values,
+                                                  clusterIds.begin(), sums,
+                                                  thrust::equal_to<int>(), AddAcc());
+                m = (int)(ends.first - clusterIds.begin()); // liczba niepustych klastrow
             }
 
             // Nowe centroidy = suma / licznosc, zapis po numerze klastra
