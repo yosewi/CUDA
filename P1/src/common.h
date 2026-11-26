@@ -18,17 +18,17 @@ enum Method {
 };
 
 struct Options {
-    DataFormat  format;
-    Method      method;
+    DataFormat format;
+    Method  method;
     const char* inputPath;
     const char* outputPath;
 };
 
 struct Dataset {
-    int N;
-    int d; 
-    int k;
-    double* points;
+    int N; // Liczba punktow
+    int d; // Liczba wymiarow
+    int k; // Liczba klastrow
+    double* points; // Tablica na punkty (N*d) bo N punktow w d wymiarach
 };
 
 #endif

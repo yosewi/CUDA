@@ -30,7 +30,7 @@ static int parseFormat(const char* text, DataFormat* format)
 
 static int parseMethod(const char* text, Method* method)
 {
-    if (strcmp(text, "cpu")  == 0) { *method = METHOD_CPU;  return 1; }
+    if (strcmp(text, "cpu") == 0) { *method = METHOD_CPU;  return 1; }
     if (strcmp(text, "gpu1") == 0) { *method = METHOD_GPU1; return 1; }
     if (strcmp(text, "gpu2") == 0) { *method = METHOD_GPU2; return 1; }
     return 0;
@@ -63,7 +63,7 @@ static const char* formatName(DataFormat format) { return format == FORMAT_TXT ?
 static const char* methodName(Method method)
 {
     switch (method) {
-        case METHOD_CPU:  return "cpu";
+        case METHOD_CPU: return "cpu";
         case METHOD_GPU1: return "gpu1";
         case METHOD_GPU2: return "gpu2";
     }
@@ -79,7 +79,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    printf("Metoda:         %s\n", methodName(options.method));
+    printf("Metoda: %s\n", methodName(options.method));
     printf("Plik wejsciowy: %s\n", options.inputPath);
     printf("Plik wynikowy:  %s\n", options.outputPath);
 
@@ -92,7 +92,8 @@ int main(int argc, char** argv)
     int loaded;
     if (options.format == FORMAT_TXT) {
         loaded = readTxt(options.inputPath, &data);
-    } else {
+    } 
+    else {
         loaded = readBin(options.inputPath, &data);
     }
     if (!loaded) {
@@ -102,9 +103,9 @@ int main(int argc, char** argv)
     printf("Czas wczytywania: %.1f ms\n", timer.stopMs());
     printf("Dane: N = %d punktow, d = %d wymiarow, k = %d klastrow\n", data.N, data.d, data.k);
 
-    // Centroidy: k * d liczb (SoA, jak punkty). Etykiety: numer klastra kazdego punktu.
+    // Centroidy: k * d liczb. Etykiety: numer klastra kazdego punktu.
     double* centroids = (double*)malloc((size_t)data.k * data.d * sizeof(double));
-    int*    labels    = (int*)malloc((size_t)data.N * sizeof(int));
+    int* labels = (int*)malloc((size_t)data.N * sizeof(int));
     if (centroids == NULL || labels == NULL) {
         printf("Blad: brak pamieci na centroidy lub etykiety.\n");
         free(centroids);
@@ -116,14 +117,16 @@ int main(int argc, char** argv)
     printf("\n[2/3] Obliczenia (%s)\n", methodName(options.method));
     timer.start();
 
-        int iterations = 0;
+    int iterations = 0;
     if (options.method == METHOD_CPU) {
         iterations = kmeansCpu(&data, centroids, labels);
-    } else {
+    } 
+    else {
         int ok;
         if (options.method == METHOD_GPU1) {
             ok = kmeansGpu1(&data, centroids, labels, &iterations);
-        } else {
+        } 
+        else {
             ok = kmeansGpu2(&data, centroids, labels, &iterations);
         }
         if (!ok) {

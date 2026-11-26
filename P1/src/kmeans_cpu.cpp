@@ -27,7 +27,7 @@ int assignPoints(const Dataset* data, const double* centroids, int* labels)
 
     for (int i = 0; i < N; i++) {
         // Szukamy centroidu o najmniejszej odleglosci od punktu i.
-        int    best     = 0;
+        int best = 0;
         double bestDist = DBL_MAX;
 
         for (int c = 0; c < k; c++) {
@@ -41,7 +41,7 @@ int assignPoints(const Dataset* data, const double* centroids, int* labels)
             // przy remisie wygrywa centroid o mniejszym numerze.
             if (dist < bestDist) {
                 bestDist = dist;
-                best     = c;
+                best = c;
             }
         }
 
@@ -61,7 +61,7 @@ void updateCentroids(const Dataset* data, const int* labels, double* centroids)
     const int k = data->k;
 
     double sums[MAX_DIM * MAX_K] = {0.0};
-    int    counts[MAX_K]         = {0};
+    int counts[MAX_K] = {0};
 
     // 1. Kazdy punkt dodaje swoje wspolrzedne do sumy swojego klastra.
     for (int i = 0; i < N; i++) {

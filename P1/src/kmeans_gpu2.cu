@@ -29,12 +29,7 @@ static int cudaCheck(cudaError_t err, const char* what)
     return 1;
 }
 
-// ---------------------------------------------------------------------------
-// Kernel 1: przypisanie punktow do najblizszego centroidu.
-// Jeden watek = jeden punkt. Centroidy w pamieci wspoldzielonej (k * d double).
-// Licznik zmian: __syncthreads_count zlicza w bloku watki, ktorych punkt
-// zmienil klaster, a watek 0 dodaje te liczbe do globalnego licznika.
-// ---------------------------------------------------------------------------
+// kernel jak gpu1 ale bez sumowania czyli tylko przypisanie i liczba zmian
 __global__ void assignLabelsKernel(const double* points, const double* centroids,
                                    int* labels, int* changed, int N, int d, int k)
 {
@@ -46,12 +41,10 @@ __global__ void assignLabelsKernel(const double* points, const double* centroids
     __syncthreads();
 
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    int myChange = 0;   // 1, jesli punkt tego watku zmienil klaster
+    int myChange = 0; // 1, jesli punkt tego watku zmienil klaster
 
-    // Bez "return" dla i >= N: __syncthreads_count ponizej musza wywolac
-    // wszystkie watki bloku.
     if (i < N) {
-        int    best     = 0;
+        int best = 0;
         double bestDist = DBL_MAX;
 
         for (int c = 0; c < k; c++) {
@@ -62,13 +55,13 @@ __global__ void assignLabelsKernel(const double* points, const double* centroids
             }
             if (dist < bestDist) {
                 bestDist = dist;
-                best     = c;
+                best = c;
             }
         }
 
         if (labels[i] != best) {
             labels[i] = best;
-            myChange  = 1;
+            myChange = 1;
         }
     }
 
@@ -80,16 +73,6 @@ __global__ void assignLabelsKernel(const double* points, const double* centroids
     }
 }
 
-// ---------------------------------------------------------------------------
-// Kernel 2: nowe centroidy z wynikow reduce_by_key.
-// reduce_by_key zwraca m <= k niepustych klastrow, na pozycjach p = 0 .. m-1:
-//   clusterIds[p]          - numer klastra
-//   clusterCounts[p]       - liczba jego punktow
-//   clusterSums[j * k + p] - suma wspolrzednej j jego punktow
-// Watek t = j * k + p liczy jedna wspolrzedna jednego centroidu.
-// Zapis idzie pod numer klastra (clusterIds[p]), a nie pod pozycje p,
-// bo puste klastry nie wystepuja w wyniku i przesuwaja pozycje.
-// ---------------------------------------------------------------------------
 __global__ void updateCentroidsKernel(const int* clusterIds, const int* clusterCounts,
                                       const double* clusterSums, int m,
                                       double* centroids, int d, int k)
@@ -99,10 +82,10 @@ __global__ void updateCentroidsKernel(const int* clusterIds, const int* clusterC
         return;
     }
 
-    int j = t / k;      // wspolrzedna
-    int p = t % k;      // pozycja w wyniku reduce_by_key
+    int j = t / k; // wspolrzedna
+    int p = t % k; // pozycja w wyniku reduce_by_key
     if (p >= m) {
-        return;         // takiej pozycji nie ma (sa puste klastry)
+        return; // takiej pozycji nie ma (sa puste klastry)
     }
 
     int c = clusterIds[p];
@@ -115,43 +98,38 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
     const int d = data->d;
     const int k = data->k;
 
-    const size_t pointsBytes    = (size_t)N * d * sizeof(double);
+    const size_t pointsBytes = (size_t)N * d * sizeof(double);
     const size_t centroidsBytes = (size_t)k * d * sizeof(double);
-    const size_t labelsBytes    = (size_t)N * sizeof(int);
+    const size_t labelsBytes = (size_t)N * sizeof(int);
 
     const int blocks = (N + BLOCK_SIZE - 1) / BLOCK_SIZE;
 
-    double* d_points    = NULL;
+    double* d_points = NULL;
     double* d_centroids = NULL;
-    int*    d_labels    = NULL;
-    int*    d_changed   = NULL;
+    int* d_labels = NULL;
+    int* d_changed = NULL;
 
-    // Bufory Thrusta. Tworzymy je tu puste, a rozmiar nadajemy pozniej,
-    // raz przed petla (goto nie moze przeskoczyc ich utworzenia).
-    thrust::device_vector<int>    keys;           // N: kopia etykiet, sortowana
-    thrust::device_vector<int>    idx;            // N: numery punktow, sortowane razem z keys
-    thrust::device_vector<int>    clusterIds;     // k: numery niepustych klastrow
-    thrust::device_vector<int>    clusterCounts;  // k: ich licznosci
-    thrust::device_vector<double> clusterSums;    // k * d: ich sumy, uklad [j * k + p]
+    thrust::device_vector<int> keys; // N: kopia etykiet, sortowana
+    thrust::device_vector<int> idx;  // N: numery punktow, sortowane razem z keys
+    thrust::device_vector<int> clusterIds; // k: numery niepustych klastrow
+    thrust::device_vector<int> clusterCounts; // k: ich licznosci
+    thrust::device_vector<double> clusterSums; // k * d: ich sumy, uklad [j * k + p]
 
-    cudaEvent_t evStart    = NULL;
+    cudaEvent_t evStart = NULL;
     cudaEvent_t evAssigned = NULL;
-    cudaEvent_t evDone     = NULL;
+    cudaEvent_t evDone  = NULL;
 
     float totalAssignMs = 0.0f;
     float totalThrustMs = 0.0f;
     float assignMs = 0.0f, thrustMs = 0.0f;
 
-    int    ok        = 0;
-    int    iteration = 0;
-    int    changed   = 0;
-    Timer  timer;
+    int ok = 0;
+    int iteration = 0;
+    int changed = 0;
+    Timer timer;
 
     initCentroids(data, centroids);
 
-    // Thrust zglasza bledy wyjatkami (np. thrust::system_error), a nie kodem
-    // powrotu, dlatego cala praca na GPU jest w try. Bledy funkcji CUDA
-    // obslugujemy jak w gpu1: cudaCheck + goto cleanup.
     try {
         printf("Inicjalizacja CUDA\n");
         timer.start();
@@ -174,7 +152,6 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
         if (!cudaCheck(cudaMemcpy(d_centroids, centroids, centroidsBytes, cudaMemcpyHostToDevice), "cudaMemcpy d_centroids")) goto cleanup;
         if (!cudaCheck(cudaMemset(d_labels, 0xFF, labelsBytes), "cudaMemset d_labels")) goto cleanup;
 
-        // Bufory Thrusta: alokacja raz, przed petla.
         keys.resize(N);
         idx.resize(N);
         clusterIds.resize(k);
@@ -183,10 +160,8 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
 
         printf("Czas kopiowania CPU -> GPU: %.1f ms\n", timer.stopMs());
 
-        // Opakowania surowych wskaznikow z cudaMalloc, zeby Thrust wiedzial,
-        // ze to pamiec karty.
         thrust::device_ptr<const double> points(d_points);
-        thrust::device_ptr<int>          labelsPtr(d_labels);
+        thrust::device_ptr<int> labelsPtr(d_labels);
 
         while (iteration < MAX_ITERATIONS) {
             iteration++;
@@ -194,30 +169,28 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
             if (!cudaCheck(cudaMemset(d_changed, 0, sizeof(int)), "cudaMemset d_changed")) goto cleanup;
             if (!cudaCheck(cudaEventRecord(evStart), "cudaEventRecord")) goto cleanup;
 
-            // ---- 1. Przypisanie (wlasny kernel) ----
             assignLabelsKernel<<<blocks, BLOCK_SIZE, centroidsBytes>>>(d_points, d_centroids, d_labels,
                                                                        d_changed, N, d, k);
             if (!cudaCheck(cudaGetLastError(), "uruchomienie assignLabelsKernel")) goto cleanup;
             if (!cudaCheck(cudaEventRecord(evAssigned), "cudaEventRecord")) goto cleanup;
 
-            // ---- 2. Sortowanie numerow punktow po numerze klastra ----
+            // Sortowanie numerow punktow po numerze klastra
             // keys = kopia etykiet (sort ja przestawi), idx = 0, 1, ..., N-1.
             // Po sort_by_key: keys = 0 0 0 1 1 2 ..., idx = numery punktow w tej kolejnosci.
             thrust::copy(labelsPtr, labelsPtr + N, keys.begin());
-            thrust::sequence(idx.begin(), idx.end());
+            thrust::sequence(idx.begin(), idx.end()); // wpisuje do idx liczby 0, 1, 2, …, N−1
             thrust::sort_by_key(keys.begin(), keys.end(), idx.begin());
 
-            // ---- 3. Licznosci: suma jedynek dla kazdej grupy rownych kluczy ----
+            // Licznosci: suma jedynek dla kazdej grupy rownych kluczy
             // reduce_by_key zwraca koniec zapisanych kluczy; m = liczba niepustych klastrow.
             auto ends = thrust::reduce_by_key(keys.begin(), keys.end(),
                                               thrust::make_constant_iterator(1),
                                               clusterIds.begin(), clusterCounts.begin());
             int m = (int)(ends.first - clusterIds.begin());
 
-            // ---- 4. Sumy: osobno dla kazdej wspolrzednej j ----
+            // Sumy: osobno dla kazdej wspolrzednej j
             // permutation_iterator czyta points[j * N + idx[p]], czyli wspolrzedna j
-            // punktu stojacego na pozycji p po sortowaniu - bez kopiowania punktow.
-            // Klucze wyniku sa takie same jak w kroku 3, wiec je pomijamy (discard_iterator).
+            // punktu stojacego na pozycji p po sortowaniu
             for (int j = 0; j < d; j++) {
                 auto coords = thrust::make_permutation_iterator(points + (size_t)j * N, idx.begin());
                 thrust::reduce_by_key(keys.begin(), keys.end(), coords,
@@ -225,7 +198,7 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
                                       clusterSums.begin() + (size_t)j * k);
             }
 
-            // ---- 5. Nowe centroidy = suma / licznosc, zapis po numerze klastra ----
+            // Nowe centroidy = suma / licznosc, zapis po numerze klastra
             updateCentroidsKernel<<<1, k * d>>>(thrust::raw_pointer_cast(clusterIds.data()),
                                                 thrust::raw_pointer_cast(clusterCounts.data()),
                                                 thrust::raw_pointer_cast(clusterSums.data()),
@@ -269,15 +242,14 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
     }
 
 cleanup:
-    if (evStart)    cudaEventDestroy(evStart);
+    if (evStart) cudaEventDestroy(evStart);
     if (evAssigned) cudaEventDestroy(evAssigned);
-    if (evDone)     cudaEventDestroy(evDone);
+    if (evDone) cudaEventDestroy(evDone);
 
     cudaFree(d_points);
     cudaFree(d_centroids);
     cudaFree(d_labels);
     cudaFree(d_changed);
-    // Bufory Thrusta (device_vector) zwalniaja sie same przy wyjsciu z funkcji.
 
     *iterations = iteration;
     return ok;
