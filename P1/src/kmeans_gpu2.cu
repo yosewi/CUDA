@@ -51,12 +51,13 @@ static int cudaCheck(cudaError_t err, const char* what)
 }
 
 // kernel jak gpu1 ale bez sumowania czyli tylko przypisanie i liczba zmian
+template <int D>
 __global__ void assignLabelsKernel(const double* points, const double* centroids,
-                                   int* labels, int* changed, int N, int d, int k)
+                                   int* labels, int* changed, int N, int k)
 {
     extern __shared__ double sCentroids[];
 
-    for (int t = threadIdx.x; t < k * d; t += blockDim.x) {
+    for (int t = threadIdx.x; t < k * D; t += blockDim.x) {
         sCentroids[t] = centroids[t];
     }
     __syncthreads();
@@ -65,13 +66,20 @@ __global__ void assignLabelsKernel(const double* points, const double* centroids
     int myChange = 0; // 1, jesli punkt tego watku zmienil klaster
 
     if (i < N) {
+        // Wspolrzedne punktu czytamy raz do tablicy x (rejestry), jak w gpu1.
+        double x[D];
+        #pragma unroll
+        for (int j = 0; j < D; j++) {
+            x[j] = points[(size_t)j * N + i];
+        }
         int best = 0;
         double bestDist = DBL_MAX;
 
         for (int c = 0; c < k; c++) {
             double dist = 0.0;
-            for (int j = 0; j < d; j++) {
-                double diff = points[(size_t)j * N + i] - sCentroids[j * k + c];
+            #pragma unroll
+            for (int j = 0; j < D; j++) {
+                double diff = x[j] - sCentroids[j * k + c];
                 dist += diff * diff;
             }
             if (dist < bestDist) {
@@ -111,6 +119,18 @@ __global__ void updateCentroidsKernel(const int* clusterIds, const int* clusterC
 
     int c = clusterIds[p];
     centroids[j * k + c] = clusterSums[j * k + p] / clusterCounts[p];
+}
+
+// Uruchamia wersje assignLabelsKernel dla d z pliku (rekurencja szablonow, jak launchAssign w gpu1).
+template <int D>
+void launchLabels(int d, int blocks, size_t sharedBytes, const double* points, const double* centroids,
+                  int* labels, int* changed, int N, int k)
+{
+    if (d == D) {
+        assignLabelsKernel<D><<<blocks, BLOCK_SIZE, sharedBytes>>>(points, centroids, labels, changed, N, k);
+    } else if constexpr (D > 1) {
+        launchLabels<D - 1>(d, blocks, sharedBytes, points, centroids, labels, changed, N, k);
+    }
 }
 
 int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterations)
@@ -194,8 +214,9 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
             if (!cudaCheck(cudaMemset(d_changed, 0, sizeof(int)), "cudaMemset d_changed")) goto cleanup;
             if (!cudaCheck(cudaEventRecord(evStart), "cudaEventRecord")) goto cleanup;
 
-            assignLabelsKernel<<<blocks, BLOCK_SIZE, centroidsBytes>>>(d_points, d_centroids, d_labels,
-                                                                       d_changed, N, d, k);
+            launchLabels<MAX_DIM>(d, blocks, centroidsBytes, d_points, d_centroids, d_labels,
+                                  d_changed, N, k);
+
             if (!cudaCheck(cudaGetLastError(), "uruchomienie assignLabelsKernel")) goto cleanup;
             if (!cudaCheck(cudaEventRecord(evAssigned), "cudaEventRecord")) goto cleanup;
 

@@ -154,16 +154,16 @@ int writeResult(const char* path, const Dataset* data, const double* centroids, 
 
     for (int c = 0; c < k; c++) {
         for (int j = 0; j < d; j++) {
-            fprintf(file, j == 0 ? "%.4f" : " %.4f", centroids[j * k + c]);
+            fprintf(file, "%10.4f", centroids[j * k + c]);
         }
-        fprintf(file, "\n");
+        fprintf(file, "\r\n");
     }
 
     int step = N / 10;
     if (step == 0) step = 1;
 
     for (int i = 0; i < N; i++) {
-        fprintf(file, "%d\n", labels[i]);
+        fprintf(file, "%3d\r\n", labels[i]);
 
         if ((i + 1) % step == 0 || i + 1 == N) {
             printf("\rZapis: %3d%%", (int)((i + 1) * 100LL / N));
