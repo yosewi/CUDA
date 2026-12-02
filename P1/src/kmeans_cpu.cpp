@@ -4,6 +4,7 @@
 
 #include "kmeans_cpu.h"
 
+// Ustawia centroidy startowe: pierwsze k punktow z danych
 void initCentroids(const Dataset* data, double* centroids)
 {
     const int N = data->N;
@@ -17,6 +18,8 @@ void initCentroids(const Dataset* data, double* centroids)
     }
 }
 
+// Przypisuje kazdy punkt do najblizszego centroidu (zapisuje numer w labels).
+// Zwraca liczbe punktow, ktore zmienily klaster.
 int assignPoints(const Dataset* data, const double* centroids, int* labels)
 {
     const int N = data->N;
@@ -45,6 +48,7 @@ int assignPoints(const Dataset* data, const double* centroids, int* labels)
             }
         }
 
+        // Zapisuje znaleziony najblizszy centroid i odnotowuje ze punkt zmienil klaster
         if (labels[i] != best) {
             labels[i] = best;
             changed++;
@@ -54,6 +58,8 @@ int assignPoints(const Dataset* data, const double* centroids, int* labels)
     return changed;
 }
 
+// Liczy nowe centroidy: srednia punktow kazdego klastra.
+// Pusty klaster zachowuje stary centroid.
 void updateCentroids(const Dataset* data, const int* labels, double* centroids)
 {
     const int N = data->N;
@@ -63,7 +69,7 @@ void updateCentroids(const Dataset* data, const int* labels, double* centroids)
     double sums[MAX_DIM * MAX_K] = {0.0};
     int counts[MAX_K] = {0};
 
-    // 1. Kazdy punkt dodaje swoje wspolrzedne do sumy swojego klastra.
+    // Kazdy punkt dodaje swoje wspolrzedne do sumy swojego klastra.
     for (int i = 0; i < N; i++) {
         int c = labels[i];
         counts[c]++;
@@ -72,7 +78,7 @@ void updateCentroids(const Dataset* data, const int* labels, double* centroids)
         }
     }
 
-    // 2. Nowy centroid = suma / licznosc. Pusty klaster zostaje bez zmian
+    // Nowy centroid = suma / licznosc. Pusty klaster zostaje bez zmian
     for (int c = 0; c < k; c++) {
         if (counts[c] == 0) {
             continue;
@@ -83,6 +89,10 @@ void updateCentroids(const Dataset* data, const int* labels, double* centroids)
     }
 }
 
+// Caly algorytm k-means na CPU: centroidy startowe, potem iteracje
+// (przypisanie + aktualizacja) az do braku zmian albo MAX_ITERATIONS.
+// labels musi miec miejsce na N liczb, centroids na k * d liczb.
+// Zwraca liczbe wykonanych iteracji.
 int kmeansCpu(const Dataset* data, double* centroids, int* labels)
 {
     // -1 = punkt jeszcze nie nalezy do zadnego klastra,
