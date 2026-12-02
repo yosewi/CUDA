@@ -9,23 +9,27 @@
 
 #define BLOCK_SIZE 256
 
+// Maska wszystkich 32 watkow warpu: w funkcjach *_sync bierze udzial caly warp
+// (do tych wywolan zawsze dochodza wszystkie 32 watki).
 #define FULL_MASK 0xffffffffu
 
-// suma x w grupie watkow warpu z tym samym klastrem, wynik u lidera (najnizszy watek grupy)
+// Redukcja drzewiasta, tylko osobno dla każdej grupy: w każdym kroku każdy członek grupy
+// dodaje wartość najbliższego członka powyżej siebie, a połowa członków odpada
 __device__ double sumPeers(unsigned peers, double x)
 {
-    int lane = threadIdx.x & 31;
-    int relPos = __popc(peers & ((1u << lane) - 1));
-    unsigned rest = peers & (0xfffffffeu << lane);
+    int lane = threadIdx.x & 31; // numer watku w warpie
+    int relPos = __popc(peers & ((1u << lane) - 1)); // pozycja w grupie watkow o tym samym klastrze
+    unsigned rest = peers & (0xfffffffeu << lane); // watki w grupie powyzej lane
 
+    // dopoki ktokolwiek w warpie ma jeszcze kogos do dodania
     while (__any_sync(FULL_MASK, rest)) {
-        int next = __ffs(rest);
-        double t = __shfl_sync(FULL_MASK, x, next - 1);
+        int next = __ffs(rest); // najblizszy watek z grupy po lane
+        double t = __shfl_sync(FULL_MASK, x, next - 1); // watek bierze wartosc x watku z numerem o 1 wyzszym
         if (next) {
-            x += t;
+            x += t; // i dodaje do swojego x
         }
-        rest &= __ballot_sync(FULL_MASK, !(relPos & 1));
-        relPos >>= 1;
+        rest &= __ballot_sync(FULL_MASK, !(relPos & 1)); // z rest zostawiamy tylko te ktore sa na parzystych pozycjach
+        relPos >>= 1; // aktualizujemy pozycje zeby byly od 0
     }
     return x;
 }
@@ -39,12 +43,17 @@ static int cudaCheck(cudaError_t err, const char* what)
     return 1;
 }
 
+
+// Kernel 1: przypisanie punktow do najblizszych centroidow i sumowanie ich w bloku.
+// Jeden watek = jeden punkt.
+// D (liczba wymiarow) jest parametrem szablonu.
+// Dzieki temu wspolrzedne punktu leza w rejestrach (tablica x[D])
 template <int D>
 __global__ void assignAccumulateKernel(const double* points, const double* centroids,
                                        int* labels, double* sums, int* counts,
                                        int* changed, int N, int k)
 {
-    // Jeden obszar pamieci wspoldzielonej dzielimy na cztery tablice.
+    // Jeden obszar pamieci wspoldzielonej dzielimy na trzy tablice.
     extern __shared__ double shared[];
     double* sCentroids = shared;
     double* sSums = shared + k * D;
@@ -92,15 +101,15 @@ __global__ void assignAccumulateKernel(const double* points, const double* centr
         }
 
         if (labels[i] != best) {
-        labels[i] = best;
-        myChange = 1;
+            labels[i] = best;
+            myChange = 1;
         }
     }
 
     // agregacja w warpie: jeden atomik na grupe watkow z tym samym klastrem
     unsigned peers = __match_any_sync(FULL_MASK, best);
     int lane = threadIdx.x & 31;
-    bool leader = (lane == __ffs(peers) - 1);
+    bool leader = (lane == __ffs(peers) - 1); // najnizszy watek grupy
 
     if (leader && best >= 0) {
         atomicAdd(&sCounts[best], __popc(peers));
@@ -142,11 +151,10 @@ __global__ void finalizeKernel(const double* sums, const int* counts,
     }
 }
 
-// Uruchamia wersje kernela dla d wczytanego z pliku (rekurencja szablonow).
+// Uruchamia wersje kernela dla d wczytanego z pliku.
 // Wywolanie zaczyna sie od D = MAX_DIM: jesli d == D, uruchamia assignAccumulateKernel<D>,
 // a jesli nie, wywoluje launchAssign<D - 1>. Kompilator rozwija te rekurencje w czasie
 // kompilacji i sam tworzy wersje kernela dla D = MAX_DIM, MAX_DIM - 1, ..., 1.
-// if constexpr konczy rekurencje na D = 1 (launchAssign<0> nie powstaje).
 template <int D>
 void launchAssign(int d, int blocks, size_t sharedBytes,
                   const double* points, const double* centroids, int* labels,
@@ -166,9 +174,9 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
     const int d = data->d;
     const int k = data->k;
 
-    const size_t pointsBytes    = (size_t)N * d * sizeof(double);
+    const size_t pointsBytes = (size_t)N * d * sizeof(double);
     const size_t centroidsBytes = (size_t)k * d * sizeof(double);
-    const size_t labelsBytes    = (size_t)N * sizeof(int);
+    const size_t labelsBytes = (size_t)N * sizeof(int);
 
     const int blocks = (N + BLOCK_SIZE - 1) / BLOCK_SIZE;
 

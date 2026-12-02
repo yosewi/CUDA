@@ -6,7 +6,7 @@
 // K-means na GPU, wersja gpu1 (wlasne kernele).
 // Wynik w tym samym ukladzie co kmeansCpu: centroids (k * d, SoA), labels (N).
 // Liczba wykonanych iteracji trafia do *iterations.
-// Zwraca 1, gdy sie udalo, 0 przy bledzie CUDA (komunikat jest juz wypisany).
+// Zwraca 1, gdy sie udalo, 0 przy bledzie CUDA (z komunikatem bledu).
 int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterations);
 
 #endif
