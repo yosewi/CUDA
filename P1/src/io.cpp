@@ -12,6 +12,11 @@ static int checkHeader(int N, int d, int k)
     return 1;
 }
 
+// W pliku punkty leza po kolei (AoS): x0 y0 z0, x1 y1 z1, ...
+// Kazda wspolrzedna od razu zapisujemy w ukladzie SoA: points[j * N + i],
+// czyli najpierw wspolrzedna 0 wszystkich punktow, potem wspolrzedna 1 itd.
+// Dzieki temu na GPU sasiednie watki (sasiednie i) czytaja sasiednie adresy
+// i odczyt warpu jest laczony.
 int readTxt(const char* path, Dataset* data)
 {
     data->points = NULL;
@@ -47,6 +52,7 @@ int readTxt(const char* path, Dataset* data)
     int step = N / 10;
     if (step == 0) step = 1;
 
+    // ukladanie punktow w ukladzie SoA
     for (int i = 0; i < N; i++) {
         for (int j = 0; j < d; j++) {
             if (fscanf(file, "%lf", &data->points[(size_t)j * N + i]) != 1) {
@@ -57,6 +63,7 @@ int readTxt(const char* path, Dataset* data)
             }
         }
 
+        // wypisywanie postepu wczytywania
         if ((i + 1) % step == 0 || i + 1 == N) {
             printf("\rWczytywanie: %3d%%", (int)((i + 1) * 100LL / N));
             fflush(stdout);
@@ -111,6 +118,11 @@ int readBin(const char* path, Dataset* data)
         return 0;
     }
 
+    // Bufor ma porcje punktow w kolejnosci z pliku (AoS): buffer[p * d + j].
+    // Przepisujemy je do ukladu SoA: points[j * N + i].
+    // czyli najpierw wspolrzedna 0 wszystkich punktow, potem wspolrzedna 1 itd.
+    // Dzieki temu na GPU sasiednie watki (sasiednie i) czytaja sasiednie adresy
+    // i odczyt warpu jest laczony.
     for (int first = 0; first < N; first += BIN_CHUNK) {
         int count = N - first;
         if (count > BIN_CHUNK) count = BIN_CHUNK;
