@@ -49,18 +49,14 @@ __global__ void assignAccumulateKernel(const double* points, const double* centr
     double* sCentroids = shared;
     double* sSums = shared + k * D;
     int* sCounts = (int*)(shared + 2 * k * D);
-    int* sChanged = sCounts + k;
 
-    // Blok kopiuje centroidy i zeruje swoje sumy, licznosci i licznik zmian.
+    // Blok kopiuje centroidy i zeruje swoje sumy i licznosci.
     for (int t = threadIdx.x; t < k * D; t += blockDim.x) {
         sCentroids[t] = centroids[t];
         sSums[t] = 0.0;
     }
     for (int t = threadIdx.x; t < k; t += blockDim.x) {
         sCounts[t] = 0;
-    }
-    if (threadIdx.x == 0) {
-        *sChanged = 0;
     }
     __syncthreads();
 
@@ -76,6 +72,7 @@ __global__ void assignAccumulateKernel(const double* points, const double* centr
     }
 
     int best = -1;
+    int myChange = 0;
 
     if (i < N) {
         best = 0;
@@ -96,7 +93,7 @@ __global__ void assignAccumulateKernel(const double* points, const double* centr
 
         if (labels[i] != best) {
         labels[i] = best;
-        atomicAdd(sChanged, 1);
+        myChange = 1;
         }
     }
 
@@ -116,7 +113,8 @@ __global__ void assignAccumulateKernel(const double* points, const double* centr
         }
     }
 
-    __syncthreads();
+    // Bariera, ktora dodatkowo zwraca, u ilu watkow bloku myChange != 0
+    int blockChanges = __syncthreads_count(myChange);
 
     // Blok dodaje swoje sumy, licznosci i licznik zmian do globalnych.
     for (int t = threadIdx.x; t < k * D; t += blockDim.x) {
@@ -125,8 +123,8 @@ __global__ void assignAccumulateKernel(const double* points, const double* centr
     for (int t = threadIdx.x; t < k; t += blockDim.x) {
         atomicAdd(&counts[t], sCounts[t]);
     }
-    if (threadIdx.x == 0 && *sChanged > 0) {
-        atomicAdd(changed, *sChanged);
+    if (threadIdx.x == 0 && blockChanges > 0) {
+        atomicAdd(changed, blockChanges);
     }
 }
 
@@ -174,7 +172,7 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
 
     const int blocks = (N + BLOCK_SIZE - 1) / BLOCK_SIZE;
 
-    const size_t sharedBytes = 2 * centroidsBytes + (k + 1) * sizeof(int);
+    const size_t sharedBytes = 2 * centroidsBytes + k * sizeof(int);
 
     double* d_points = NULL;
     double* d_centroids = NULL;
