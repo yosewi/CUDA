@@ -39,19 +39,20 @@ static int cudaCheck(cudaError_t err, const char* what)
     return 1;
 }
 
+template <int D>
 __global__ void assignAccumulateKernel(const double* points, const double* centroids,
                                        int* labels, double* sums, int* counts,
-                                       int* changed, int N, int d, int k)
+                                       int* changed, int N, int k)
 {
     // Jeden obszar pamieci wspoldzielonej dzielimy na cztery tablice.
     extern __shared__ double shared[];
     double* sCentroids = shared;
-    double* sSums = shared + k * d;
-    int* sCounts = (int*)(shared + 2 * k * d);
+    double* sSums = shared + k * D;
+    int* sCounts = (int*)(shared + 2 * k * D);
     int* sChanged = sCounts + k;
 
     // Blok kopiuje centroidy i zeruje swoje sumy, licznosci i licznik zmian.
-    for (int t = threadIdx.x; t < k * d; t += blockDim.x) {
+    for (int t = threadIdx.x; t < k * D; t += blockDim.x) {
         sCentroids[t] = centroids[t];
         sSums[t] = 0.0;
     }
@@ -65,15 +66,26 @@ __global__ void assignAccumulateKernel(const double* points, const double* centr
 
     // Kazdy watek z punktem: przypisanie i dodanie punktu do sum bloku.
     int i = blockIdx.x * blockDim.x + threadIdx.x;
+
+    // Wspolrzedne punktu czytamy raz do tablicy x (kompilator trzyma ja w rejestrach,
+    // bo zna jej rozmiar D). Watek bez punktu ma zera.
+    double x[D];
+    #pragma unroll
+    for (int j = 0; j < D; j++) {
+        x[j] = (i < N) ? points[(size_t)j * N + i] : 0.0;
+    }
+
     int best = -1;
+
     if (i < N) {
         best = 0;
         double bestDist = DBL_MAX;
 
         for (int c = 0; c < k; c++) {
             double dist = 0.0;
-            for (int j = 0; j < d; j++) {
-                double diff = points[(size_t)j * N + i] - sCentroids[j * k + c];
+            #pragma unroll
+            for (int j = 0; j < D; j++) {
+                double diff = x[j] - sCentroids[j * k + c];
                 dist += diff * diff;
             }
             if (dist < bestDist) {
@@ -96,9 +108,9 @@ __global__ void assignAccumulateKernel(const double* points, const double* centr
     if (leader && best >= 0) {
         atomicAdd(&sCounts[best], __popc(peers));
     }
-    for (int j = 0; j < d; j++) {
-        double x = (i < N) ? points[(size_t)j * N + i] : 0.0;
-        double sum = sumPeers(peers, x);
+    #pragma unroll
+    for (int j = 0; j < D; j++) {
+        double sum = sumPeers(peers, x[j]);
         if (leader && best >= 0) {
             atomicAdd(&sSums[j * k + best], sum);
         }
@@ -107,7 +119,7 @@ __global__ void assignAccumulateKernel(const double* points, const double* centr
     __syncthreads();
 
     // Blok dodaje swoje sumy, licznosci i licznik zmian do globalnych.
-    for (int t = threadIdx.x; t < k * d; t += blockDim.x) {
+    for (int t = threadIdx.x; t < k * D; t += blockDim.x) {
         atomicAdd(&sums[t], sSums[t]);
     }
     for (int t = threadIdx.x; t < k; t += blockDim.x) {
@@ -129,6 +141,24 @@ __global__ void finalizeKernel(const double* sums, const int* counts,
     int c = t % k;
     if (counts[c] > 0) {
         centroids[t] = sums[t] / counts[c];
+    }
+}
+
+// Uruchamia wersje kernela dla d wczytanego z pliku (rekurencja szablonow).
+// Wywolanie zaczyna sie od D = MAX_DIM: jesli d == D, uruchamia assignAccumulateKernel<D>,
+// a jesli nie, wywoluje launchAssign<D - 1>. Kompilator rozwija te rekurencje w czasie
+// kompilacji i sam tworzy wersje kernela dla D = MAX_DIM, MAX_DIM - 1, ..., 1.
+// if constexpr konczy rekurencje na D = 1 (launchAssign<0> nie powstaje).
+template <int D>
+void launchAssign(int d, int blocks, size_t sharedBytes,
+                  const double* points, const double* centroids, int* labels,
+                  double* sums, int* counts, int* changed, int N, int k)
+{
+    if (d == D) {
+        assignAccumulateKernel<D><<<blocks, BLOCK_SIZE, sharedBytes>>>(points, centroids, labels,
+                                                                        sums, counts, changed, N, k);
+    } else if constexpr (D > 1) {
+        launchAssign<D - 1>(d, blocks, sharedBytes, points, centroids, labels, sums, counts, changed, N, k);
     }
 }
 
@@ -204,8 +234,9 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
         // moment, w ktorym do niego doszla.
         if (!cudaCheck(cudaEventRecord(evStart), "cudaEventRecord")) goto cleanup;
 
-        assignAccumulateKernel<<<blocks, BLOCK_SIZE, sharedBytes>>>(d_points, d_centroids, d_labels,
-                                                                     d_sums, d_counts, d_changed, N, d, k);
+        launchAssign<MAX_DIM>(d, blocks, sharedBytes, d_points, d_centroids, d_labels,
+                              d_sums, d_counts, d_changed, N, k);
+
         if (!cudaCheck(cudaGetLastError(), "uruchomienie assignAccumulateKernel")) goto cleanup;
         if (!cudaCheck(cudaEventRecord(evAssigned), "cudaEventRecord")) goto cleanup;
 
