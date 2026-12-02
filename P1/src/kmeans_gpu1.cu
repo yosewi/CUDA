@@ -7,7 +7,7 @@
 #include "kmeans_cpu.h" 
 #include "timer.h"
 
-#define BLOCK_SIZE 1024
+#define BLOCK_SIZE 256
 
 #define FULL_MASK 0xffffffffu
 
