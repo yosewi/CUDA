@@ -234,8 +234,6 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
         if (!cudaCheck(cudaMemset(d_sums, 0, centroidsBytes), "cudaMemset d_sums")) goto cleanup;
         if (!cudaCheck(cudaMemset(d_counts, 0, k * sizeof(int)), "cudaMemset d_counts")) goto cleanup;
 
-        // Znacznik przed kazdym kernelem i po ostatnim: karta zapisuje w nim
-        // moment, w ktorym do niego doszla.
         if (!cudaCheck(cudaEventRecord(evStart), "cudaEventRecord")) goto cleanup;
 
         launchAssign<MAX_DIM>(d, blocks, sharedBytes, d_points, d_centroids, d_labels,
