@@ -144,7 +144,7 @@ int writeResult(const char* path, const Dataset* data, const double* centroids, 
     const int d = data->d;
     const int k = data->k;
 
-    FILE* file = fopen(path, "w");
+    FILE* file = fopen(path, "wb");
     if (file == NULL) {
         printf("Blad: nie mozna utworzyc pliku \"%s\".\n", path);
         return 0;

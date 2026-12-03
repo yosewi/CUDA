@@ -13,8 +13,8 @@
 // (do tych wywolan zawsze dochodza wszystkie 32 watki).
 #define FULL_MASK 0xffffffffu
 
-// Redukcja drzewiasta, tylko osobno dla każdej grupy: w każdym kroku każdy członek grupy
-// dodaje wartość najbliższego członka powyżej siebie, a połowa członków odpada
+// Redukcja drzewiasta, tylko osobno dla kazdej grupy: w kazdym kroku kazdy czlonek grupy
+// dodaje wartosc najblizszego czlonka powyzej siebie, a polowa czlonkow odpada
 __device__ double sumPeers(unsigned peers, double x)
 {
     int lane = threadIdx.x & 31; // numer watku w warpie

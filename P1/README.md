@@ -10,11 +10,25 @@ CPU, GPU z wlasnymi kernelami (gpu1) i GPU z Thrustem (gpu2).
 
 ## Kompilacja
 
+**Windows i Linux (CMake)** - w folderze z `CMakeLists.txt`:
+
+```
+cmake -S . -B build
+cmake --build build --config Release
+```
+
+Program jest w `build\Release\KMeans.exe` (Windows, Visual Studio) albo `build/KMeans` (Linux).
+Kompiluje sie pod karte w komputerze. Inna karta: dodaj `-DCMAKE_CUDA_ARCHITECTURES=75` do pierwszej komendy.
+
+Potrzebne: CMake 3.24+, CUDA, a na Windowsie Visual Studio z C++.
+
+**Linux (make)** - mozna tez po prostu:
+
 ```bash
 make
 ```
 
-Makefile kompiluje z `-arch=native`, czyli pod karte w komputerze. `make clean` usuwa program.
+`make clean` usuwa program.SS
 
 ## Uruchomienie
 
