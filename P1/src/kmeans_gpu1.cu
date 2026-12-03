@@ -204,16 +204,14 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
 
     initCentroids(data, centroids);
 
-    printf("Inicjalizacja CUDA\n");
     timer.start();
     if (!cudaCheck(cudaFree(0), "inicjalizacja CUDA")) goto cleanup;
-    printf("Czas inicjalizacji CUDA: %.1f ms\n", timer.stopMs());
+    printf("  CUDA init:                 %8.1f ms\n", timer.stopMs());
 
     if (!cudaCheck(cudaEventCreate(&evStart), "cudaEventCreate")) goto cleanup;
     if (!cudaCheck(cudaEventCreate(&evAssigned), "cudaEventCreate")) goto cleanup;
     if (!cudaCheck(cudaEventCreate(&evDone), "cudaEventCreate")) goto cleanup;
 
-    printf("Kopiowanie danych CPU -> GPU\n");
     timer.start();
 
     if (!cudaCheck(cudaMalloc(&d_points, pointsBytes), "cudaMalloc d_points")) goto cleanup;
@@ -225,9 +223,9 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
 
     if (!cudaCheck(cudaMemcpy(d_points, data->points, pointsBytes, cudaMemcpyHostToDevice), "cudaMemcpy d_points")) goto cleanup;
     if (!cudaCheck(cudaMemcpy(d_centroids, centroids, centroidsBytes, cudaMemcpyHostToDevice), "cudaMemcpy d_centroids")) goto cleanup;
-    if (!cudaCheck(cudaMemset(d_labels, 0xFF, labelsBytes), "cudaMemset d_labels")) goto cleanup;
+    if (!cudaCheck(cudaMemset(d_labels, 0, labelsBytes), "cudaMemset d_labels")) goto cleanup;
 
-    printf("Czas kopiowania CPU -> GPU: %.1f ms\n", timer.stopMs());
+    printf("  copy CPU -> GPU:           %8.1f ms\n", timer.stopMs());
 
     while (iteration < MAX_ITERATIONS) {
         iteration++;
@@ -259,25 +257,22 @@ int kmeansGpu1(const Dataset* data, double* centroids, int* labels, int* iterati
         totalAssignMs += assignMs;
         totalFinalizeMs += finalizeMs;
 
-        printf("Iteracja %3d: zmienilo klaster %d punktow (kernele: %.2f ms)\n",
-               iteration, changed, assignMs + finalizeMs);
+        printf("  iteration:%5d,  changes:%10d\n", iteration - 1, changed);
 
         if (changed == 0) {
             break;
         }
     }
 
-    printf("Czas kerneli (suma ze wszystkich iteracji):\n");
-    printf("    przypisanie + sumowanie (assignAccumulateKernel): %10.1f ms\n", totalAssignMs);
-    printf("    nowe centroidy (finalizeKernel):                  %10.1f ms\n", totalFinalizeMs);
+    printf("  assignAccumulateKernel:    %8.1f ms\n", totalAssignMs);
+    printf("  finalizeKernel:            %8.1f ms\n", totalFinalizeMs);
 
-    printf("Kopiowanie wynikow GPU -> CPU\n");
     timer.start();
 
     if (!cudaCheck(cudaMemcpy(labels, d_labels, labelsBytes, cudaMemcpyDeviceToHost), "cudaMemcpy labels")) goto cleanup;
     if (!cudaCheck(cudaMemcpy(centroids, d_centroids, centroidsBytes, cudaMemcpyDeviceToHost), "cudaMemcpy centroids")) goto cleanup;
 
-    printf("Czas kopiowania GPU -> CPU: %.1f ms\n", timer.stopMs());
+    printf("  copy GPU -> CPU:           %8.1f ms\n", timer.stopMs());
 
     ok = 1;
 

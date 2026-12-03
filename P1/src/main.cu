@@ -58,14 +58,12 @@ static int parseArguments(int argc, char** argv, Options* options)
     return 1;
 }
 
-static const char* formatName(DataFormat format) { return format == FORMAT_TXT ? "txt" : "bin"; }
-
-static const char* methodName(Method method)
+static const char* methodTitle(Method method)
 {
     switch (method) {
-        case METHOD_CPU: return "cpu";
-        case METHOD_GPU1: return "gpu1";
-        case METHOD_GPU2: return "gpu2";
+        case METHOD_CPU: return "CPU";
+        case METHOD_GPU1: return "GPU (custom kernels)";
+        case METHOD_GPU2: return "GPU (Thrust)";
     }
     return "?";
 }
@@ -79,13 +77,13 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    printf("Metoda: %s\n", methodName(options.method));
-    printf("Plik wejsciowy: %s\n", options.inputPath);
-    printf("Plik wynikowy:  %s\n", options.outputPath);
-
+    Timer totalTimer;
     Timer timer;
+    totalTimer.start();
 
-    printf("\n[1/3] Wczytywanie danych (format %s)\n", formatName(options.format));
+    printf("\n number of thread: 1\n");
+
+    printf("\nReading data to CPU ...\n");
     timer.start();
 
     Dataset data;
@@ -100,8 +98,12 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    printf("Czas wczytywania: %.1f ms\n", timer.stopMs());
-    printf("Dane: N = %d punktow, d = %d wymiarow, k = %d klastrow\n", data.N, data.d, data.k);
+    printf("  data format:         %s\n", options.format == FORMAT_TXT ? "text" : "binary");
+    printf("  data type:           double\n");
+    printf("  number of points:%12d\n", data.N);
+    printf("  number of dimensions:%8d\n", data.d);
+    printf("  number of clusters:%10d\n", data.k);
+    printf("Data read, time: %.1f seconds\n", timer.stopMs() / 1000.0);
 
     // Centroidy: k * d liczb. Etykiety: numer klastra kazdego punktu.
     double* centroids = (double*)malloc((size_t)data.k * data.d * sizeof(double));
@@ -114,7 +116,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    printf("\n[2/3] Obliczenia (%s)\n", methodName(options.method));
+    printf("\nComputing on %s ...\n", methodTitle(options.method));
     timer.start();
 
     int iterations = 0;
@@ -137,15 +139,15 @@ int main(int argc, char** argv)
         }
     }
 
-    printf("Koniec po %d iteracjach.\n", iterations);
-    printf("Czas obliczen: %.1f ms\n", timer.stopMs());
+    printf("Computation completed, time: %.1f seconds\n", timer.stopMs() / 1000.0);
 
-    printf("\n[3/3] Zapis wynikow do pliku %s\n", options.outputPath);
+    printf("\nSaving results to file ...\n");
     timer.start();
 
     int saved = writeResult(options.outputPath, &data, centroids, labels);
     if (saved) {
-        printf("Czas zapisu: %.1f ms\n", timer.stopMs());
+        printf("Results saved, time: %.1f seconds\n", timer.stopMs() / 1000.0);
+        printf("\nTotal execution time: %.1f seconds\n", totalTimer.stopMs() / 1000.0);
     }
 
     free(centroids);

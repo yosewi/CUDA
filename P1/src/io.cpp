@@ -49,9 +49,6 @@ int readTxt(const char* path, Dataset* data)
         return 0;
     }
 
-    int step = N / 10;
-    if (step == 0) step = 1;
-
     // ukladanie punktow w ukladzie SoA
     for (int i = 0; i < N; i++) {
         for (int j = 0; j < d; j++) {
@@ -62,14 +59,7 @@ int readTxt(const char* path, Dataset* data)
                 return 0;
             }
         }
-
-        // wypisywanie postepu wczytywania
-        if ((i + 1) % step == 0 || i + 1 == N) {
-            printf("\rWczytywanie: %3d%%", (int)((i + 1) * 100LL / N));
-            fflush(stdout);
-        }
     }
-    printf("\n");
 
     fclose(file);
     return 1;
@@ -141,11 +131,7 @@ int readBin(const char* path, Dataset* data)
                 data->points[(size_t)j * N + i] = buffer[(size_t)p * d + j];
             }
         }
-
-        printf("\rWczytywanie: %3d%%", (int)((first + count) * 100LL / N));
-        fflush(stdout);
     }
-    printf("\n");
 
     free(buffer);
     fclose(file);
@@ -171,18 +157,9 @@ int writeResult(const char* path, const Dataset* data, const double* centroids, 
         fprintf(file, "\r\n");
     }
 
-    int step = N / 10;
-    if (step == 0) step = 1;
-
     for (int i = 0; i < N; i++) {
         fprintf(file, "%3d\r\n", labels[i]);
-
-        if ((i + 1) % step == 0 || i + 1 == N) {
-            printf("\rZapis: %3d%%", (int)((i + 1) * 100LL / N));
-            fflush(stdout);
-        }
     }
-    printf("\n");
 
     if (fclose(file) != 0) {
         printf("Blad: nie udalo sie zapisac pliku \"%s\".\n", path);

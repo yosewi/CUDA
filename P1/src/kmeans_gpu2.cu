@@ -160,16 +160,14 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
     initCentroids(data, centroids);
 
     try {
-        printf("Inicjalizacja CUDA\n");
         timer.start();
         if (!cudaCheck(cudaFree(0), "inicjalizacja CUDA")) goto cleanup;
-        printf("Czas inicjalizacji CUDA: %.1f ms\n", timer.stopMs());
+        printf("  CUDA init:                 %8.1f ms\n", timer.stopMs());
 
         if (!cudaCheck(cudaEventCreate(&evStart), "cudaEventCreate")) goto cleanup;
         if (!cudaCheck(cudaEventCreate(&evAssigned), "cudaEventCreate")) goto cleanup;
         if (!cudaCheck(cudaEventCreate(&evDone), "cudaEventCreate")) goto cleanup;
 
-        printf("Kopiowanie danych CPU -> GPU\n");
         timer.start();
 
         if (!cudaCheck(cudaMalloc(&d_points, pointsBytes), "cudaMalloc d_points")) goto cleanup;
@@ -179,7 +177,7 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
 
         if (!cudaCheck(cudaMemcpy(d_points, data->points, pointsBytes, cudaMemcpyHostToDevice), "cudaMemcpy d_points")) goto cleanup;
         if (!cudaCheck(cudaMemcpy(d_centroids, centroids, centroidsBytes, cudaMemcpyHostToDevice), "cudaMemcpy d_centroids")) goto cleanup;
-        if (!cudaCheck(cudaMemset(d_labels, 0xFF, labelsBytes), "cudaMemset d_labels")) goto cleanup;
+        if (!cudaCheck(cudaMemset(d_labels, 0, labelsBytes), "cudaMemset d_labels")) goto cleanup;
 
         keys.resize(N);
         idx.resize(N);
@@ -187,7 +185,7 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
         clusterCounts.resize(k);
         clusterSums.resize((size_t)k * d);
 
-        printf("Czas kopiowania CPU -> GPU: %.1f ms\n", timer.stopMs());
+        printf("  copy CPU -> GPU:           %8.1f ms\n", timer.stopMs());
 
         thrust::device_ptr<const double> points(d_points);
         thrust::device_ptr<int> labelsPtr(d_labels);
@@ -246,25 +244,22 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
             totalAssignMs += assignMs;
             totalThrustMs += thrustMs;
 
-            printf("Iteracja %3d: zmienilo klaster %d punktow (kernele: %.2f ms)\n",
-                   iteration, changed, assignMs + thrustMs);
+            printf("  iteration:%5d,  changes:%10d\n", iteration - 1, changed);
 
             if (changed == 0) {
                 break;
             }
         }
 
-        printf("Czas (suma ze wszystkich iteracji):\n");
-        printf("    przypisanie (assignLabelsKernel):            %10.1f ms\n", totalAssignMs);
-        printf("    nowe centroidy (Thrust + updateCentroids):   %10.1f ms\n", totalThrustMs);
+        printf("  assignLabelsKernel:        %8.1f ms\n", totalAssignMs);
+        printf("  Thrust + updateCentroids:  %8.1f ms\n", totalThrustMs);
 
-        printf("Kopiowanie wynikow GPU -> CPU\n");
         timer.start();
 
         if (!cudaCheck(cudaMemcpy(labels, d_labels, labelsBytes, cudaMemcpyDeviceToHost), "cudaMemcpy labels")) goto cleanup;
         if (!cudaCheck(cudaMemcpy(centroids, d_centroids, centroidsBytes, cudaMemcpyDeviceToHost), "cudaMemcpy centroids")) goto cleanup;
 
-        printf("Czas kopiowania GPU -> CPU: %.1f ms\n", timer.stopMs());
+        printf("  copy GPU -> CPU:           %8.1f ms\n", timer.stopMs());
 
         ok = 1;
     } catch (const std::exception& e) {
