@@ -95,8 +95,8 @@ void updateCentroids(const Dataset* data, const int* labels, double* centroids)
 // Zwraca liczbe wykonanych iteracji.
 int kmeansCpu(const Dataset* data, double* centroids, int* labels)
 {
-    // -1 = punkt jeszcze nie nalezy do zadnego klastra,
-    // wiec w pierwszej iteracji wszystkie punkty licza sie jako zmienione.
+    // Na starcie wszystkie punkty sa w klastrze 0,
+    // wiec w pierwszej iteracji licza sie tylko punkty, ktore trafia do innego klastra.
     for (int i = 0; i < data->N; i++) {
         labels[i] = 0;
     }
@@ -110,7 +110,7 @@ int kmeansCpu(const Dataset* data, double* centroids, int* labels)
         int changed = assignPoints(data, centroids, labels);
         updateCentroids(data, labels, centroids);
 
-        printf("Iteracja %3d: zmienilo klaster %d punktow\n", iteration - 1, changed);
+        printf("  iteration:%5d,  changes:%10d\n", iteration - 1, changed);
 
         if (changed == 0) {
             break;
