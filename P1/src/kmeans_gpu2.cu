@@ -10,8 +10,17 @@
 #include <thrust/sequence.h>
 #include <thrust/sort.h>
 #include <thrust/reduce.h>
-#include <thrust/iterator/constant_iterator.h>
 #include <thrust/iterator/permutation_iterator.h>
+// gpunode3 (CUDA 13.0) ma tylko thrust::constant_iterator, a w sali 304 (CUDA 13.3)
+// thrust::constant_iterator daje ostrzezenie "deprecated", wiec uzywamy cuda::constant_iterator.
+// Wersje wybieramy po numerze biblioteki CCCL, zeby wszedzie budowalo sie bez ostrzezen.
+#if CCCL_VERSION >= 3001000
+#include <cuda/iterator>
+static auto ones() { return cuda::make_constant_iterator(1); }
+#else
+#include <thrust/iterator/constant_iterator.h>
+static auto ones() { return thrust::make_constant_iterator(1); }
+#endif
 
 #include "kmeans_gpu2.h"
 #include "kmeans_cpu.h"
@@ -44,7 +53,7 @@ __global__ void assignLabelsKernel(const double* points, const double* centroids
     int myChange = 0; // 1, jesli punkt tego watku zmienil klaster
 
     if (i < N) {
-        // Wspolrzedne punktu czytamy raz do tablicy x (rejestry), jak w gpu1.
+        // Wspolrzedne punktu czytamy raz do tablicy x, jak w gpu1.
         double x[D];
         #pragma unroll
         for (int j = 0; j < D; j++) {
@@ -95,7 +104,7 @@ __global__ void updateCentroidsKernel(const int* clusterIds, const int* clusterC
         return; // takiej pozycji nie ma (sa puste klastry)
     }
 
-    int c = clusterIds[p];
+    int c = clusterIds[p]; // ktory to klaster
     centroids[j * k + c] = clusterSums[j * k + p] / clusterCounts[p];
 }
 
@@ -106,7 +115,8 @@ void launchLabels(int d, int blocks, size_t sharedBytes, const double* points, c
 {
     if (d == D) {
         assignLabelsKernel<D><<<blocks, BLOCK_SIZE, sharedBytes>>>(points, centroids, labels, changed, N, k);
-    } else if constexpr (D > 1) {
+    } 
+    else if constexpr (D > 1) {
         launchLabels<D - 1>(d, blocks, sharedBytes, points, centroids, labels, changed, N, k);
     }
 }
@@ -201,11 +211,11 @@ int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterati
             thrust::sequence(idx.begin(), idx.end()); // wpisuje do idx liczby 0, 1, 2, …, N−1
             thrust::sort_by_key(keys.begin(), keys.end(), idx.begin());
 
-            // Licznosci: dla kazdego klastra suma jedynek (constant_iterator daje 1 dla kazdego punktu).
+            // Licznosci: dla kazdego klastra suma jedynek (ones daje 1 dla kazdego punktu).
             // reduce_by_key zapisuje numer klastra kazdej grupy do clusterIds i zwraca koniec
             // zapisanych kluczy; m = liczba niepustych klastrow.
             auto ends = thrust::reduce_by_key(keys.begin(), keys.end(),
-                                              thrust::make_constant_iterator(1),
+                                              ones(),
                                               clusterIds.begin(), clusterCounts.begin());
             int m = (int)(ends.first - clusterIds.begin());
 
