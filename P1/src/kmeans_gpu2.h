@@ -7,7 +7,7 @@
 // nowe centroidy przez Thrust (sort_by_key + reduce_by_key).
 // Wynik w tym samym ukladzie co kmeansCpu: centroids (k * d, SoA), labels (N).
 // Liczba wykonanych iteracji trafia do *iterations.
-// Zwraca 1, gdy sie udalo, 0 przy bledzie (komunikat jest juz wypisany).
+// Zwraca 1, gdy sie udalo, 0 przy bledzie (wypisujemy komunikat bledu).
 int kmeansGpu2(const Dataset* data, double* centroids, int* labels, int* iterations);
 
 #endif
